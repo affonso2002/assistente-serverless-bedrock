@@ -1,0 +1,10 @@
+.aws-sam/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.env
+samconfig.toml
+.DS_Store

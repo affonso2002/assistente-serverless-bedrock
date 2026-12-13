@@ -1,0 +1,141 @@
+{
+  "Comment": "Assistente virtual com análises paralelas, RAG opcional e resposta pelo Amazon Bedrock.",
+  "StartAt": "ParallelAnalysis",
+  "States": {
+    "ParallelAnalysis": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "ExtractKeywords",
+          "States": {
+            "ExtractKeywords": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Parameters": {
+                "FunctionName": "${WorkerFunctionArn}",
+                "Payload": {
+                  "taskType": "extract_keywords",
+                  "prompt.$": "$.prompt"
+                }
+              },
+              "OutputPath": "$.Payload",
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "DecideKnowledge",
+          "States": {
+            "DecideKnowledge": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Parameters": {
+                "FunctionName": "${WorkerFunctionArn}",
+                "Payload": {
+                  "taskType": "decide_knowledge",
+                  "prompt.$": "$.prompt"
+                }
+              },
+              "OutputPath": "$.Payload",
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultPath": "$.analysis",
+      "Next": "ShouldRetrieveKnowledge"
+    },
+    "ShouldRetrieveKnowledge": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.analysis[1].needsKnowledge",
+              "BooleanEquals": true
+            },
+            {
+              "Variable": "$.knowledgeBaseId",
+              "IsPresent": true
+            },
+            {
+              "Variable": "$.knowledgeBaseId",
+              "StringMatches": "?*"
+            }
+          ],
+          "Next": "RetrieveKnowledge"
+        }
+      ],
+      "Default": "SkipRetrieval"
+    },
+    "RetrieveKnowledge": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": {
+          "taskType": "retrieve",
+          "knowledgeBaseId.$": "$.knowledgeBaseId",
+          "query.$": "$.prompt",
+          "keywords.$": "$.analysis[0].keywords"
+        }
+      },
+      "ResultSelector": {
+        "context.$": "$.Payload.context",
+        "used.$": "$.Payload.used",
+        "sources.$": "$.Payload.sources"
+      },
+      "ResultPath": "$.retrieval",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.retrievalError",
+          "Next": "SkipRetrieval"
+        }
+      ],
+      "Next": "GenerateAnswer"
+    },
+    "SkipRetrieval": {
+      "Type": "Pass",
+      "Result": {
+        "context": "",
+        "used": false,
+        "sources": []
+      },
+      "ResultPath": "$.retrieval",
+      "Next": "GenerateAnswer"
+    },
+    "GenerateAnswer": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": {
+          "taskType": "answer",
+          "prompt.$": "$.prompt",
+          "conversationHistory.$": "$.conversationHistory",
+          "keywords.$": "$.analysis[0].keywords",
+          "knowledgeContext.$": "$.retrieval.context"
+        }
+      },
+      "ResultSelector": {
+        "answer.$": "$.Payload.answer",
+        "modelId.$": "$.Payload.modelId"
+      },
+      "ResultPath": "$.generatedAnswer",
+      "Next": "BuildResponse"
+    },
+    "BuildResponse": {
+      "Type": "Pass",
+      "Parameters": {
+        "ok": true,
+        "answer.$": "$.generatedAnswer.answer",
+        "modelId.$": "$.generatedAnswer.modelId",
+        "retrievedKnowledge.$": "$.retrieval.used",
+        "keywords.$": "$.analysis[0].keywords",
+        "sources.$": "$.retrieval.sources"
+      },
+      "End": true
+    }
+  }
+}

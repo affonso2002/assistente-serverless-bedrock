@@ -1,0 +1,122 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Assistente virtual serverless com AWS Step Functions e Amazon Bedrock.
+
+Parameters:
+  AnalysisModelId:
+    Type: String
+    Default: amazon.nova-micro-v1:0
+    Description: Modelo Bedrock leve usado nas duas análises paralelas.
+  AnswerModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+    Description: Modelo Bedrock usado para gerar a resposta final.
+  KnowledgeBaseId:
+    Type: String
+    Default: ''
+    Description: ID opcional de uma Knowledge Base do Amazon Bedrock para RAG.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    MemorySize: 256
+    Timeout: 28
+    Architectures:
+      - arm64
+
+Resources:
+  AssistantApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+
+  AssistantApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: api.handler
+      MemorySize: 256
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref AssistantStateMachine
+          KNOWLEDGE_BASE_ID: !Ref KnowledgeBaseId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - states:StartSyncExecution
+              Resource: !Ref AssistantStateMachine
+      Events:
+        AskAssistant:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AssistantApi
+            Path: /assistente
+            Method: POST
+
+  AssistantWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: worker.handler
+      MemorySize: 512
+      Timeout: 60
+      Environment:
+        Variables:
+          ANALYSIS_MODEL_ID: !Ref AnalysisModelId
+          ANSWER_MODEL_ID: !Ref AnswerModelId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: '*'
+            - Effect: Allow
+              Action:
+                - bedrock:Retrieve
+              Resource: '*'
+
+  AssistantStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - states.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeAssistantWorker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !GetAtt AssistantWorkerFunction.Arn
+
+  AssistantStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: EXPRESS
+      DefinitionUri: statemachine/assistant.asl.json
+      DefinitionSubstitutions:
+        WorkerFunctionArn: !GetAtt AssistantWorkerFunction.Arn
+      Role: !GetAtt AssistantStateMachineRole.Arn
+      Tracing:
+        Enabled: false
+
+Outputs:
+  AssistantApiUrl:
+    Description: Endpoint HTTP para enviar perguntas ao assistente.
+    Value: !Sub 'https://${AssistantApi}.execute-api.${AWS::Region}.amazonaws.com/assistente'
+  StateMachineArn:
+    Description: ARN da máquina de estados Express.
+    Value: !Ref AssistantStateMachine
+  WorkerFunctionName:
+    Description: Nome da função Lambda que executa as tarefas do Bedrock.
+    Value: !Ref AssistantWorkerFunction
